@@ -1,0 +1,1 @@
+{% extends 'base.html' %}{% block body %}<h1>Equipos archivados</h1><section class="panel">{% for e in es %}<p><a href="/equipo/{{e.id}}">{{e.id}} — {{e.funcionario}}</a></p>{% else %}Sin registros{% endfor %}</section>{% endblock %}
