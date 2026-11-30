@@ -59,17 +59,29 @@ def login():
 @app.post('/logout')
 def logout():session.clear();return redirect('/login')
 def data():
- es=[e for e in rows('EQUIPOS') if e['archivado']!='1']; fs=rows('FALLAS'); q=request.args.get('q','').lower(); empresa=request.args.get('empresa',''); dep=request.args.get('departamento',''); tipo=request.args.get('tipo',''); marca=request.args.get('marca',''); problema=request.args.get('problema',''); estado=request.args.get('estado','')
+ es=[e for e in rows('EQUIPOS') if e['archivado']!='1']; fs=rows('FALLAS'); q=request.args.get('q','').lower(); empresa=request.args.get('empresa',''); dep=request.args.get('departamento',''); tipo=request.args.get('tipo',''); marca=request.args.get('marca',''); problema=request.args.get('problema',''); combo=request.args.get('combo',''); estado=request.args.get('estado','')
  for e in es:
   e['fallas']=[f for f in fs if f['equipo']==e['id']]; e['activas']=[f for f in e['fallas'] if f['estado']!='Reparado']; e['situacion']='Requiere reemplazo' if any(f['estado']=='Requiere reemplazo' for f in e['activas']) else ('Con fallas' if e['activas'] else 'Operativo')
- return [e for e in es if (not q or q in ' '.join(str(v) for v in e.values()).lower()) and (not empresa or e['empresa']==empresa) and (not dep or e['departamento']==dep) and (not tipo or e['tipo']==tipo) and (not marca or e['marca']==marca) and (not estado or e['situacion']==estado) and (not problema or any(f['problema']==problema for f in e['activas']))]
+ return [e for e in es if (not q or q in ' '.join(str(v) for v in e.values()).lower()) and (not empresa or e['empresa']==empresa) and (not dep or e['departamento']==dep) and (not tipo or e['tipo']==tipo) and (not marca or e['marca']==marca) and (not estado or e['situacion']==estado) and (not problema or any(f['problema']==problema for f in e['activas'])) and (not combo or combo=='|'.join(sorted({f['problema'] for f in e['activas']})))]
+def dashboard_summary(es):
+ brands=sorted({e['marca'] for e in es if e['marca']} | {'HP','Dell','Lenovo','Acer','Asus','Otros'})
+ matrix={p:{b:sum(e['marca']==b and any(f['problema']==p for f in e['activas']) for e in es) for b in brands} for p in PROBLEMAS}
+ combos={}
+ for e in es:
+  problems=sorted({f['problema'] for f in e['activas']})
+  if len(problems)>1:
+   key=(e['marca'],'|'.join(problems)); combos[key]=combos.get(key,0)+1
+ def link(**changes):
+  args=request.args.to_dict(); args.update(changes)
+  return url_for('index',view='danados',**args)
+ return dict(brands=brands,matrix=matrix,brand_stats=[(b,sum(e['marca']==b for e in es),sum(e['marca']==b and bool(e['activas']) for e in es)) for b in brands],combos=sorted([(b,c,n) for (b,c),n in combos.items()],key=lambda x:(-x[2],x[0],x[1])),companies=[(c,sum(e['empresa']==c and e['tipo']=='Notebook' and bool(e['activas']) for e in es),sum(e['empresa']==c and e['tipo']=='PC' and bool(e['activas']) for e in es),sum(e['empresa']==c and bool(e['activas']) for e in es)) for c in sorted({e['empresa'] for e in es})],link=link)
 @app.route('/')
 @app.route('/vista/<view>')
 def index(view='dashboard'):
  es=data(); fs=[f for e in es for f in e['activas']]; allf=[f for e in es for f in e['fallas']]; counts={p:sum(f['problema']==p for f in fs) for p in PROBLEMAS}; deps=rows('DEPARTAMENTOS'); hist=rows('HISTORIAL') if view in ['historial','productividad'] else []; tech=rows('TECNICOS');
  if view=='danados':es=[e for e in es if e['activas']]
  if view=='reemplazos':es=[e for e in es if e['situacion']=='Requiere reemplazo']
- return render_template('index.html',view=view,es=es,fs=fs,counts=counts,deps=deps,tech=tech,hist=hist[::-1],allf=allf,problemas=PROBLEMAS,estados=ESTADOS,stats=[len(es),sum(e['tipo']=='Notebook' for e in es),sum(e['tipo']=='PC' for e in es),sum(bool(e['activas']) for e in es),sum(not e['activas'] and bool(e['fallas']) for e in es),sum(e['situacion']=='Requiere reemplazo' for e in es)])
+ return render_template('index.html',view=view,summary=dashboard_summary(es),es=es,fs=fs,counts=counts,deps=deps,tech=tech,hist=hist[::-1],allf=allf,problemas=PROBLEMAS,estados=ESTADOS,stats=[len(es),sum(e['tipo']=='Notebook' for e in es),sum(e['tipo']=='PC' for e in es),sum(bool(e['activas']) for e in es),sum(not e['activas'] and bool(e['fallas']) for e in es),sum(e['situacion']=='Requiere reemplazo' for e in es)])
 @app.route('/equipo',methods=['GET','POST'])
 @app.route('/equipo/<id>',methods=['GET','POST'])
 def equipo(id=None):
