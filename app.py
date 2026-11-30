@@ -77,13 +77,23 @@ def equipo(id=None):
  if request.method=='POST':
   with lock:
    d={k:request.form.get(k,'').strip() for k in SCHEMA['EQUIPOS'].split()}; d.update(id=id or 'EQ-'+uuid.uuid4().hex[:10].upper(),fecha=e.get('fecha',now()),archivado=e.get('archivado','0'))
-   if not d['funcionario'] or not d['tecnico'] or d['tipo'] not in ['PC','Notebook'] or not any(x['empresa']==d['empresa'] and x['departamento']==d['departamento'] for x in deps):abort(400)
+   if not all(d[k] for k in ('funcionario','tecnico','tipo','empresa','departamento')):abort(400)
+   for k,opts in [('tipo',['Notebook','PC']),('marca',['HP','Dell','Lenovo','Acer','Asus','Otros']),('estado',['Operativo','Operativo con fallas','Fuera de servicio']),('prioridad',['Normal','Alta','Urgente'])]:
+    d[k]=next((v for v in opts if v.casefold()==d[k].casefold()),d[k])
+   match=next((x for x in deps if x['empresa'].casefold()==d['empresa'].casefold() and x['departamento'].casefold()==d['departamento'].casefold()),None)
+   if match: d.update(empresa=match['empresa'],departamento=match['departamento'])
+   else:
+    d['empresa']=next((x['empresa'] for x in deps if x['empresa'].casefold()==d['empresa'].casefold()),d['empresa'].upper()); d['departamento']=d['departamento'].upper()
+    write('DEPARTAMENTOS',dict(empresa=d['empresa'],departamento=d['departamento']))
+   match=next((x for x in rows('TECNICOS') if x['nombre'].casefold()==d['tecnico'].casefold()),None)
+   if match: d['tecnico']=match['nombre']
+   else: write('TECNICOS',dict(nombre=d['tecnico']))
    write('EQUIPOS',d,e.get('_row')); log(d['id'],'Edición' if id else 'Registro',json.dumps({k:[e.get(k,''),v] for k,v in d.items() if e.get(k,'')!=v},ensure_ascii=False),d['tecnico'])
    for p in set(request.form.getlist('problemas')) & set(PROBLEMAS):
     if not any(f['problema']==p and f['estado']!='Reparado' for f in fs):
      write('FALLAS',dict(id=uuid.uuid4().hex,equipo=d['id'],problema=p,estado='Pendiente',tecnico=d['tecnico'],fecha=now(),actualizado=now()));log(d['id'],'Nueva falla',p,d['tecnico'])
   return redirect(url_for('equipo',id=d['id']))
- return render_template('equipo.html',e=e,fs=fs,deps=deps,problemas=PROBLEMAS,estados=ESTADOS,hist=[h for h in rows('HISTORIAL')[::-1] if h['equipo']==id],tech=rows('TECNICOS'))
+ return render_template('equipo.html',e=e,fs=fs,deps=deps,problemas=PROBLEMAS,estados=ESTADOS,hist=[h for h in rows('HISTORIAL')[::-1] if h['equipo']==id],tech=rows('TECNICOS'),catalogos={k:sorted({r[k] for r in rows('EQUIPOS') if r[k]}) for k in ('tipo','marca','estado','prioridad')})
 @app.post('/falla/<id>')
 def falla(id):
  with lock:
