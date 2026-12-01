@@ -1,10 +1,11 @@
-import os,json,uuid,io,time,threading,secrets
+import os,json,uuid,io,time,threading,secrets,random,re
 from datetime import datetime
 from zoneinfo import ZoneInfo
 from functools import wraps
-from flask import Flask,render_template,request,redirect,url_for,session,abort,send_file
+from flask import Flask,render_template,request,redirect,url_for,session,abort,send_file,flash
 from dotenv import load_dotenv
 import gspread
+from gspread.exceptions import APIError
 from openpyxl import Workbook
 from reportlab.platypus import SimpleDocTemplate,Paragraph,Spacer
 from reportlab.lib.styles import getSampleStyleSheet
@@ -27,16 +28,55 @@ def sheet(name):
     w=book.add_worksheet(title=n,rows=1000,cols=20); worksheets[n]=w; w.append_row(h.split(),value_input_option='RAW')
     if n=='DEPARTAMENTOS': w.append_rows([[e,'Administración'] for e in ['TUPI RUVICHA','GLOBO','BELLAVISTA']],value_input_option='RAW')
  return worksheets[name]
+CACHE_TTL=60
+class StorageBusy(Exception): pass
+
+def retry_read(fn):
+ for attempt in range(4):
+  try: return fn()
+  except APIError as exc:
+   if exc.response.status_code not in (429,500,502,503,504): raise
+   if attempt==3: raise StorageBusy() from exc
+   time.sleep(2**attempt+random.random())
+
 def rows(n):
  with lock:
-  if n not in cache or time.monotonic()-cache[n][0]>60:
-   values=sheet(n).get_all_values(); headers=SCHEMA[n].split(); cache[n]=(time.monotonic(),[dict(zip(headers,(r+['']*len(headers))[:len(headers)]),_row=i) for i,r in enumerate(values[1:],2) if any(r)])
-  return cache[n][1]
+  if n not in cache or time.monotonic()-cache[n][0]>CACHE_TTL:
+   def fetch():
+    sheet(n)
+    return book.values_batch_get(["'"+k+"'!A:O" for k in SCHEMA])
+   result=retry_read(fetch)
+   ranges=result['valueRanges']
+   if len(ranges)!=len(SCHEMA): raise StorageBusy()
+   stamp=time.monotonic()
+   for k,block in zip(SCHEMA,ranges):
+    headers=SCHEMA[k].split(); values=block.get('values',[])
+    cache[k]=(stamp,[dict(zip(headers,(r+['']*len(headers))[:len(headers)]),_row=i) for i,r in enumerate(values[1:],2) if any(r)])
+  return [r.copy() for r in cache[n][1]]
+
 def write(n,d,row=None):
- vals=[str(d.get(k,'')) for k in SCHEMA[n].split()]; w=sheet(n); cache.pop(n,None)
- if row: w.update(range_name=f'A{row}',values=[vals],value_input_option='RAW')
- else: w.append_row(vals,value_input_option='RAW')
- cache.pop(n,None)
+ with lock:
+  vals=[str(d.get(k,'')) for k in SCHEMA[n].split()]; w=sheet(n)
+  try:
+   if row: w.update(range_name=f'A{row}',values=[vals],value_input_option='RAW')
+   else:
+    result=w.append_row(vals,value_input_option='RAW',insert_data_option='INSERT_ROWS')
+    match=re.search(r'!\$?A\$?(\d+)(?::|$)',result.get('updates',{}).get('updatedRange',''))
+    row=int(match.group(1)) if match else None
+  except Exception:
+   cache.pop(n,None)
+   raise
+  if n in cache and row:
+   stamp,records=cache[n]; record=dict(zip(SCHEMA[n].split(),vals),_row=row)
+   cache[n]=(stamp,sorted([r for r in records if r['_row']!=row]+[record],key=lambda r:r['_row']))
+  else: cache.pop(n,None)
+
+@app.errorhandler(StorageBusy)
+@app.errorhandler(APIError)
+def storage_error(exc):
+ if isinstance(exc,APIError) and exc.response.status_code not in (429,500,502,503,504):
+  app.logger.error('Google Sheets: %s',exc.response.status_code)
+ return ('<meta charset="utf-8"><h2>Servicio de datos temporalmente no disponible</h2><p>Esperá un minuto. Si estabas guardando, revisá el inventario antes de volver a registrar el equipo.</p><a href="/vista/inventario">Volver al inventario</a>',503,{'Retry-After':'60'})
 def log(e,a,d,t): write('HISTORIAL',dict(fecha=now(),equipo=e,accion=a,detalle=d,tecnico=t))
 def get(n,id):
  for r in rows(n):
@@ -91,13 +131,13 @@ def equipo(id=None):
    if len(token)!=32 or any(c not in '0123456789abcdef' for c in token):abort(400)
    for k,v in list(completed.items()):
     if time.monotonic()-v[0]>3600:completed.pop(k,None)
-   if token in completed:return redirect(url_for('equipo',id=completed[token][1]),code=303)
+   if token in completed:return redirect(url_for('equipo',id=completed[token][1],saved=1),code=303)
    target=id or 'EQ-'+token.upper()
    existing=next((r.copy() for r in rows('EQUIPOS') if r['id']==target),None)
    e=get('EQUIPOS',id) if id else (existing or {})
    fs=[f for f in rows('FALLAS') if f['equipo']==target]; deps=rows('DEPARTAMENTOS')
    d={k:request.form.get(k,'').strip() for k in SCHEMA['EQUIPOS'].split()}; d.update(id=target,fecha=e.get('fecha',now()),archivado=e.get('archivado','0'))
-   if not all(d[k] for k in ('funcionario','tecnico','tipo','empresa','departamento','marca','estado','prioridad')):abort(400)
+   if not all(d[k] for k in ('funcionario','tecnico','tipo','empresa','departamento','marca','estado','prioridad','cedula','ubicacion')):abort(400)
    for k,opts in [('tipo',['Notebook','PC']),('marca',['HP','Dell','Lenovo','Acer','Asus','Otros']),('estado',['Operativo','Operativo con fallas','Fuera de servicio']),('prioridad',['Normal','Alta','Urgente'])]:
     d[k]=next((v for v in opts if v.casefold()==d[k].casefold()),d[k])
    match=next((x for x in deps if x['empresa'].casefold()==d['empresa'].casefold() and x['departamento'].casefold()==d['departamento'].casefold()),None)
@@ -114,7 +154,7 @@ def equipo(id=None):
     if not any(f['problema']==p and f['estado']!='Reparado' for f in fs):
      write('FALLAS',dict(id=uuid.uuid4().hex,equipo=d['id'],problema=p,estado='Pendiente',tecnico=d['tecnico'],fecha=now(),actualizado=now()));log(d['id'],'Nueva falla',p,d['tecnico'])
    completed[token]=(time.monotonic(),d['id'])
-  return redirect(url_for('equipo',id=d['id']),code=303)
+  return redirect(url_for('equipo',id=d['id'],saved=1),code=303)
  e=get('EQUIPOS',id) if id else {}; fs=[f for f in rows('FALLAS') if f['equipo']==id] if id else []; deps=rows('DEPARTAMENTOS')
  return render_template('equipo.html',submission_id=uuid.uuid4().hex,e=e,fs=fs,deps=deps,problemas=PROBLEMAS,estados=ESTADOS,hist=[h for h in rows('HISTORIAL')[::-1] if h['equipo']==id],tech=rows('TECNICOS'),catalogos={k:sorted({r[k] for r in rows('EQUIPOS') if r[k]}) for k in ('tipo','marca','estado','prioridad')})
 @app.post('/falla/<id>')
