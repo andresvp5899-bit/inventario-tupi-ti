@@ -131,7 +131,7 @@ def equipo(id=None):
    if len(token)!=32 or any(c not in '0123456789abcdef' for c in token):abort(400)
    for k,v in list(completed.items()):
     if time.monotonic()-v[0]>3600:completed.pop(k,None)
-   if token in completed:return redirect(url_for('equipo',id=completed[token][1],saved=1),code=303)
+   if token in completed:return redirect(url_for('index',view='inventario',saved=1) if not id else url_for('equipo',id=completed[token][1],saved=1),code=303)
    target=id or 'EQ-'+token.upper()
    existing=next((r.copy() for r in rows('EQUIPOS') if r['id']==target),None)
    e=get('EQUIPOS',id) if id else (existing or {})
@@ -154,7 +154,7 @@ def equipo(id=None):
     if not any(f['problema']==p and f['estado']!='Reparado' for f in fs):
      write('FALLAS',dict(id=uuid.uuid4().hex,equipo=d['id'],problema=p,estado='Pendiente',tecnico=d['tecnico'],fecha=now(),actualizado=now()));log(d['id'],'Nueva falla',p,d['tecnico'])
    completed[token]=(time.monotonic(),d['id'])
-  return redirect(url_for('equipo',id=d['id'],saved=1),code=303)
+  return redirect(url_for('equipo',id=d['id'],saved=1) if id else url_for('index',view='inventario',saved=1),code=303)
  e=get('EQUIPOS',id) if id else {}; fs=[f for f in rows('FALLAS') if f['equipo']==id] if id else []; deps=rows('DEPARTAMENTOS')
  return render_template('equipo.html',submission_id=uuid.uuid4().hex,e=e,fs=fs,deps=deps,problemas=PROBLEMAS,estados=ESTADOS,hist=[h for h in rows('HISTORIAL')[::-1] if h['equipo']==id],tech=rows('TECNICOS'),catalogos={k:sorted({r[k] for r in rows('EQUIPOS') if r[k]}) for k in ('tipo','marca','estado','prioridad')})
 @app.post('/falla/<id>')
@@ -163,7 +163,7 @@ def falla(id):
   f=get('FALLAS',id); estado=request.form['estado']; tecnico=request.form['tecnico'].strip(); costo=request.form.get('costo','0') or '0'
   if estado not in ESTADOS or not tecnico or not costo.isdigit():abort(400)
   old=f.copy(); f.update(estado=estado,tecnico=tecnico,repuesto=request.form.get('repuesto',''),costo=costo,actualizado=now());write('FALLAS',f,f['_row']);log(f['equipo'],'Actualización de falla',f"{f['problema']}: {old['estado']} → {estado}; repuesto: {f['repuesto']}; costo: {costo}; {request.form.get('detalle','')}",tecnico)
- return redirect(url_for('equipo',id=f['equipo']))
+ return redirect(url_for('index',view='reparaciones',updated=1),code=303)
 @app.post('/archivar/<id>')
 def archivar(id):
  with lock:
