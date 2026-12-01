@@ -15,25 +15,25 @@ app.config.update(SESSION_COOKIE_HTTPONLY=True,SESSION_COOKIE_SAMESITE='Lax',SES
 SCHEMA={'EQUIPOS':'id cedula funcionario empresa departamento ubicacion tipo marca estado prioridad tecnico observaciones fecha archivado','FALLAS':'id equipo problema estado tecnico repuesto costo fecha actualizado','HISTORIAL':'fecha equipo tecnico accion detalle','DEPARTAMENTOS':'empresa departamento','TECNICOS':'nombre'}
 PROBLEMAS=['Teclado dañado','Falta de teclado','Bisagra dañada','Pantalla dañada','Batería defectuosa','Carcasa dañada','Touchpad dañado','Cargador dañado','Mouse dañado','Monitor dañado','Fuente dañada','Disco defectuoso','RAM insuficiente','Placa madre dañada','Sobrecalentamiento','Bajo rendimiento','Equipo obsoleto','Otros']
 ESTADOS=['Pendiente','En proceso','Esperando repuesto','Reparado','Requiere reemplazo']
-lock=threading.RLock(); book=None; cache={}
+lock=threading.RLock(); book=None; cache={}; worksheets={}; completed={}
 def now(): return datetime.now(ZoneInfo('America/Asuncion')).strftime('%Y-%m-%d %H:%M:%S')
 def sheet(name):
  global book
  if book is None:
   raw=os.getenv('GOOGLE_CREDENTIALS_JSON'); gc=gspread.service_account_from_dict(json.loads(raw)) if raw else gspread.service_account(filename=os.getenv('GOOGLE_CREDENTIALS_FILE','credenciales.json'))
-  book=gc.open_by_key(os.environ['GOOGLE_SHEET_ID']); existing={s.title for s in book.worksheets()}
+  book=gc.open_by_key(os.environ['GOOGLE_SHEET_ID']); worksheets.update({s.title:s for s in book.worksheets()}); existing=set(worksheets)
   for n,h in SCHEMA.items():
    if n not in existing:
-    w=book.add_worksheet(title=n,rows=1000,cols=20); w.append_row(h.split(),value_input_option='RAW')
+    w=book.add_worksheet(title=n,rows=1000,cols=20); worksheets[n]=w; w.append_row(h.split(),value_input_option='RAW')
     if n=='DEPARTAMENTOS': w.append_rows([[e,'Administración'] for e in ['TUPI RUVICHA','GLOBO','BELLAVISTA']],value_input_option='RAW')
- return book.worksheet(name)
+ return worksheets[name]
 def rows(n):
  with lock:
-  if n not in cache or time.monotonic()-cache[n][0]>20:
+  if n not in cache or time.monotonic()-cache[n][0]>60:
    values=sheet(n).get_all_values(); headers=SCHEMA[n].split(); cache[n]=(time.monotonic(),[dict(zip(headers,(r+['']*len(headers))[:len(headers)]),_row=i) for i,r in enumerate(values[1:],2) if any(r)])
   return cache[n][1]
 def write(n,d,row=None):
- vals=[str(d.get(k,'')) for k in SCHEMA[n].split()]; w=sheet(n)
+ vals=[str(d.get(k,'')) for k in SCHEMA[n].split()]; w=sheet(n); cache.pop(n,None)
  if row: w.update(range_name=f'A{row}',values=[vals],value_input_option='RAW')
  else: w.append_row(vals,value_input_option='RAW')
  cache.pop(n,None)
@@ -85,11 +85,19 @@ def index(view='dashboard'):
 @app.route('/equipo',methods=['GET','POST'])
 @app.route('/equipo/<id>',methods=['GET','POST'])
 def equipo(id=None):
- e=get('EQUIPOS',id) if id else {}; fs=[f for f in rows('FALLAS') if f['equipo']==id]; deps=rows('DEPARTAMENTOS')
  if request.method=='POST':
   with lock:
-   d={k:request.form.get(k,'').strip() for k in SCHEMA['EQUIPOS'].split()}; d.update(id=id or 'EQ-'+uuid.uuid4().hex[:10].upper(),fecha=e.get('fecha',now()),archivado=e.get('archivado','0'))
-   if not all(d[k] for k in ('funcionario','tecnico','tipo','empresa','departamento')):abort(400)
+   token=request.form.get('submission_id','')
+   if len(token)!=32 or any(c not in '0123456789abcdef' for c in token):abort(400)
+   for k,v in list(completed.items()):
+    if time.monotonic()-v[0]>3600:completed.pop(k,None)
+   if token in completed:return redirect(url_for('equipo',id=completed[token][1]),code=303)
+   target=id or 'EQ-'+token.upper()
+   existing=next((r.copy() for r in rows('EQUIPOS') if r['id']==target),None)
+   e=get('EQUIPOS',id) if id else (existing or {})
+   fs=[f for f in rows('FALLAS') if f['equipo']==target]; deps=rows('DEPARTAMENTOS')
+   d={k:request.form.get(k,'').strip() for k in SCHEMA['EQUIPOS'].split()}; d.update(id=target,fecha=e.get('fecha',now()),archivado=e.get('archivado','0'))
+   if not all(d[k] for k in ('funcionario','tecnico','tipo','empresa','departamento','marca','estado','prioridad')):abort(400)
    for k,opts in [('tipo',['Notebook','PC']),('marca',['HP','Dell','Lenovo','Acer','Asus','Otros']),('estado',['Operativo','Operativo con fallas','Fuera de servicio']),('prioridad',['Normal','Alta','Urgente'])]:
     d[k]=next((v for v in opts if v.casefold()==d[k].casefold()),d[k])
    match=next((x for x in deps if x['empresa'].casefold()==d['empresa'].casefold() and x['departamento'].casefold()==d['departamento'].casefold()),None)
@@ -100,12 +108,15 @@ def equipo(id=None):
    match=next((x for x in rows('TECNICOS') if x['nombre'].casefold()==d['tecnico'].casefold()),None)
    if match: d['tecnico']=match['nombre']
    else: write('TECNICOS',dict(nombre=d['tecnico']))
-   write('EQUIPOS',d,e.get('_row')); log(d['id'],'Edición' if id else 'Registro',json.dumps({k:[e.get(k,''),v] for k,v in d.items() if e.get(k,'')!=v},ensure_ascii=False),d['tecnico'])
+   if id or not existing:
+    write('EQUIPOS',d,e.get('_row')); log(d['id'],'Edición' if id else 'Registro',json.dumps({k:[e.get(k,''),v] for k,v in d.items() if e.get(k,'')!=v},ensure_ascii=False),d['tecnico'])
    for p in set(request.form.getlist('problemas')) & set(PROBLEMAS):
     if not any(f['problema']==p and f['estado']!='Reparado' for f in fs):
      write('FALLAS',dict(id=uuid.uuid4().hex,equipo=d['id'],problema=p,estado='Pendiente',tecnico=d['tecnico'],fecha=now(),actualizado=now()));log(d['id'],'Nueva falla',p,d['tecnico'])
-  return redirect(url_for('equipo',id=d['id']))
- return render_template('equipo.html',e=e,fs=fs,deps=deps,problemas=PROBLEMAS,estados=ESTADOS,hist=[h for h in rows('HISTORIAL')[::-1] if h['equipo']==id],tech=rows('TECNICOS'),catalogos={k:sorted({r[k] for r in rows('EQUIPOS') if r[k]}) for k in ('tipo','marca','estado','prioridad')})
+   completed[token]=(time.monotonic(),d['id'])
+  return redirect(url_for('equipo',id=d['id']),code=303)
+ e=get('EQUIPOS',id) if id else {}; fs=[f for f in rows('FALLAS') if f['equipo']==id] if id else []; deps=rows('DEPARTAMENTOS')
+ return render_template('equipo.html',submission_id=uuid.uuid4().hex,e=e,fs=fs,deps=deps,problemas=PROBLEMAS,estados=ESTADOS,hist=[h for h in rows('HISTORIAL')[::-1] if h['equipo']==id],tech=rows('TECNICOS'),catalogos={k:sorted({r[k] for r in rows('EQUIPOS') if r[k]}) for k in ('tipo','marca','estado','prioridad')})
 @app.post('/falla/<id>')
 def falla(id):
  with lock:
