@@ -99,10 +99,10 @@ def login():
 @app.post('/logout')
 def logout():session.clear();return redirect('/login')
 def data():
- es=[e for e in rows('EQUIPOS') if e['archivado']!='1']; fs=rows('FALLAS'); q=request.args.get('q','').lower(); empresa=request.args.get('empresa',''); dep=request.args.get('departamento',''); tipo=request.args.get('tipo',''); marca=request.args.get('marca',''); problema=request.args.get('problema',''); combo=request.args.get('combo',''); estado=request.args.get('estado','')
+ es=[e for e in rows('EQUIPOS') if e['archivado']!='1']; fs=rows('FALLAS'); q=request.args.get('q','').lower(); empresa=request.args.get('empresa',''); dep=request.args.get('departamento',''); ubicacion=request.args.get('ubicacion',''); tipo=request.args.get('tipo',''); marca=request.args.get('marca',''); problema=request.args.get('problema',''); combo=request.args.get('combo',''); estado=request.args.get('estado','')
  for e in es:
   e['fallas']=[f for f in fs if f['equipo']==e['id']]; e['activas']=[f for f in e['fallas'] if f['estado']!='Reparado']; e['situacion']='Requiere reemplazo' if any(f['estado']=='Requiere reemplazo' for f in e['activas']) else ('Con fallas' if e['activas'] else 'Operativo')
- return [e for e in es if (not q or q in ' '.join(str(v) for v in e.values()).lower()) and (not empresa or e['empresa']==empresa) and (not dep or e['departamento']==dep) and (not tipo or e['tipo']==tipo) and (not marca or e['marca']==marca) and (not estado or e['situacion']==estado) and (not problema or any(f['problema']==problema for f in e['activas'])) and (not combo or combo=='|'.join(sorted({f['problema'] for f in e['activas']})))]
+ return [e for e in es if (not q or q in ' '.join(str(v) for v in e.values()).lower()) and (not empresa or e['empresa']==empresa) and (not dep or e['departamento']==dep) and (not ubicacion or e['ubicacion'].strip().casefold()==ubicacion.strip().casefold()) and (not tipo or e['tipo']==tipo) and (not marca or e['marca']==marca) and (not estado or e['situacion']==estado) and (not problema or any(f['problema']==problema for f in e['activas'])) and (not combo or combo=='|'.join(sorted({f['problema'] for f in e['activas']})))]
 def dashboard_summary(es):
  brands=sorted({e['marca'] for e in es if e['marca']} | {'HP','Dell','Lenovo','Acer','Asus','Otros'})
  matrix={p:{b:sum(e['marca']==b and any(f['problema']==p for f in e['activas']) for e in es) for b in brands} for p in PROBLEMAS}
@@ -121,7 +121,7 @@ def index(view='dashboard'):
  es=data(); fs=[f for e in es for f in e['activas']]; allf=[f for e in es for f in e['fallas']]; counts={p:sum(f['problema']==p for f in fs) for p in PROBLEMAS}; deps=rows('DEPARTAMENTOS'); hist=rows('HISTORIAL') if view in ['historial','productividad'] else []; tech=rows('TECNICOS');
  if view=='danados':es=[e for e in es if e['activas']]
  if view=='reemplazos':es=[e for e in es if e['situacion']=='Requiere reemplazo']
- return render_template('index.html',view=view,summary=dashboard_summary(es),es=es,fs=fs,counts=counts,deps=deps,tech=tech,hist=hist[::-1],allf=allf,problemas=PROBLEMAS,estados=ESTADOS,stats=[len(es),sum(e['tipo']=='Notebook' for e in es),sum(e['tipo']=='PC' for e in es),sum(bool(e['activas']) for e in es),sum(not e['activas'] and bool(e['fallas']) for e in es),sum(e['situacion']=='Requiere reemplazo' for e in es)])
+ return render_template('index.html',view=view,ubicaciones=sorted({r['ubicacion'].strip() for r in rows('EQUIPOS') if r['archivado']!='1' and r['ubicacion'].strip()},key=str.casefold),summary=dashboard_summary(es),es=es,fs=fs,counts=counts,deps=deps,tech=tech,hist=hist[::-1],allf=allf,problemas=PROBLEMAS,estados=ESTADOS,stats=[len(es),sum(e['tipo']=='Notebook' for e in es),sum(e['tipo']=='PC' for e in es),sum(bool(e['activas']) for e in es),sum(not e['activas'] and bool(e['fallas']) for e in es),sum(e['situacion']=='Requiere reemplazo' for e in es)])
 @app.route('/equipo',methods=['GET','POST'])
 @app.route('/equipo/<id>',methods=['GET','POST'])
 def equipo(id=None):
@@ -178,8 +178,8 @@ def catalogo():
  return redirect('/vista/configuracion')
 @app.get('/export/<fmt>')
 def export(fmt):
- es=data(); out=io.BytesIO(); headers=['Código','Funcionario','Empresa','Departamento','Tipo','Marca','Situación','Fallas pendientes','Observaciones']
- records=[[e['id'],e['funcionario'],e['empresa'],e['departamento'],e['tipo'],e['marca'],e['situacion'],', '.join(f['problema'] for f in e['activas']),e['observaciones']] for e in es]
+ es=data(); out=io.BytesIO(); headers=['Código','Cédula','Funcionario','Empresa','Departamento','Ubicación','Tipo','Marca','Situación','Fallas pendientes','Observaciones']
+ records=[[e['id'],e['cedula'],e['funcionario'],e['empresa'],e['departamento'],e['ubicacion'],e['tipo'],e['marca'],e['situacion'],', '.join(f['problema'] for f in e['activas']),e['observaciones']] for e in es]
  if fmt=='xlsx':
   w=Workbook();s=w.active;s.title='Inventario';s.append(headers)
   for r in records:
@@ -190,7 +190,7 @@ def export(fmt):
   w.save(out)
  elif fmt=='pdf':
   styles=getSampleStyleSheet(); story=[Paragraph('TUPI | Informe de activos TI',styles['Title'])]
-  for r in records:story.extend([Paragraph(escape(' | '.join(r)),styles['BodyText']),Spacer(1,8)])
+  for r in records:story.extend([Paragraph(escape(' | '.join(f'{k}: {v}' for k,v in zip(headers,r))),styles['BodyText']),Spacer(1,8)])
   SimpleDocTemplate(out).build(story)
  else:abort(404)
  out.seek(0);return send_file(out,download_name='inventario.'+fmt,as_attachment=True)
