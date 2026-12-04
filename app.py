@@ -13,7 +13,7 @@ from xml.sax.saxutils import escape
 load_dotenv()
 app=Flask(__name__); app.secret_key=os.getenv('SECRET_KEY') or secrets.token_hex(32)
 app.config.update(SESSION_COOKIE_HTTPONLY=True,SESSION_COOKIE_SAMESITE='Lax',SESSION_COOKIE_SECURE=bool(os.getenv('RENDER')))
-SCHEMA={'EQUIPOS':'id cedula funcionario empresa departamento ubicacion tipo marca estado prioridad tecnico observaciones fecha archivado','FALLAS':'id equipo problema estado tecnico repuesto costo fecha actualizado','HISTORIAL':'fecha equipo tecnico accion detalle','DEPARTAMENTOS':'empresa departamento','TECNICOS':'nombre'}
+SCHEMA={'EQUIPOS':'id cedula funcionario empresa departamento ubicacion tipo marca estado prioridad tecnico observaciones fecha archivado antiguedad','FALLAS':'id equipo problema estado tecnico repuesto costo fecha actualizado','HISTORIAL':'fecha equipo tecnico accion detalle','DEPARTAMENTOS':'empresa departamento','TECNICOS':'nombre'}
 PROBLEMAS=['Teclado dañado','Falta de teclado','Bisagra dañada','Pantalla dañada','Batería defectuosa','Carcasa dañada','Touchpad dañado','Cargador dañado','Mouse dañado','Monitor dañado','Fuente dañada','Disco defectuoso','RAM insuficiente','Placa madre dañada','Sobrecalentamiento','Bajo rendimiento','Equipo obsoleto','Otros']
 ESTADOS=['Pendiente','En proceso','Esperando repuesto','Reparado','Requiere reemplazo']
 lock=threading.RLock(); book=None; cache={}; worksheets={}; completed={}
@@ -27,6 +27,10 @@ def sheet(name):
    if n not in existing:
     w=book.add_worksheet(title=n,rows=1000,cols=20); worksheets[n]=w; w.append_row(h.split(),value_input_option='RAW')
     if n=='DEPARTAMENTOS': w.append_rows([[e,'Administración'] for e in ['TUPI RUVICHA','GLOBO','BELLAVISTA']],value_input_option='RAW')
+  w=worksheets['EQUIPOS']
+  if w.col_count<15: w.add_cols(15-w.col_count)
+  h=w.row_values(1)
+  if len(h)<15: w.update(range_name='O1',values=[['antiguedad']],value_input_option='RAW')
  return worksheets[name]
 CACHE_TTL=60
 class StorageBusy(Exception): pass
@@ -137,6 +141,7 @@ def equipo(id=None):
    e=get('EQUIPOS',id) if id else (existing or {})
    fs=[f for f in rows('FALLAS') if f['equipo']==target]; deps=rows('DEPARTAMENTOS')
    d={k:request.form.get(k,'').strip() for k in SCHEMA['EQUIPOS'].split()}; d.update(id=target,fecha=e.get('fecha',now()),archivado=e.get('archivado','0'))
+   if d['antiguedad'] and (not d['antiguedad'].isascii() or not d['antiguedad'].isdigit() or len(d['antiguedad'])>2):abort(400)
    if not all(d[k] for k in ('funcionario','tecnico','tipo','empresa','departamento','marca','estado','prioridad','cedula','ubicacion')):abort(400)
    for k,opts in [('tipo',['Notebook','PC']),('marca',['HP','Dell','Lenovo','Acer','Asus','Otros']),('estado',['Operativo','Operativo con fallas','Fuera de servicio']),('prioridad',['Normal','Alta','Urgente'])]:
     d[k]=next((v for v in opts if v.casefold()==d[k].casefold()),d[k])
@@ -178,8 +183,8 @@ def catalogo():
  return redirect('/vista/configuracion')
 @app.get('/export/<fmt>')
 def export(fmt):
- es=data(); out=io.BytesIO(); headers=['Código','Cédula','Funcionario','Empresa','Departamento','Ubicación','Tipo','Marca','Situación','Fallas pendientes','Observaciones']
- records=[[e['id'],e['cedula'],e['funcionario'],e['empresa'],e['departamento'],e['ubicacion'],e['tipo'],e['marca'],e['situacion'],', '.join(f['problema'] for f in e['activas']),e['observaciones']] for e in es]
+ es=data(); out=io.BytesIO(); headers=['Código','Cédula','Funcionario','Empresa','Departamento','Ubicación','Tipo','Marca','Antigüedad (años)','Situación','Fallas pendientes','Observaciones']
+ records=[[e['id'],e['cedula'],e['funcionario'],e['empresa'],e['departamento'],e['ubicacion'],e['tipo'],e['marca'],e['antiguedad'],e['situacion'],', '.join(f['problema'] for f in e['activas']),e['observaciones']] for e in es]
  if fmt=='xlsx':
   w=Workbook();s=w.active;s.title='Inventario';s.append(headers)
   for r in records:
