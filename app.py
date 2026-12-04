@@ -168,6 +168,8 @@ def falla(id):
   f=get('FALLAS',id); estado=request.form['estado']; tecnico=request.form['tecnico'].strip(); costo=request.form.get('costo','0') or '0'
   if estado not in ESTADOS or not tecnico or not costo.isdigit():abort(400)
   old=f.copy(); f.update(estado=estado,tecnico=tecnico,repuesto=request.form.get('repuesto',''),costo=costo,actualizado=now());write('FALLAS',f,f['_row']);log(f['equipo'],'Actualización de falla',f"{f['problema']}: {old['estado']} → {estado}; repuesto: {f['repuesto']}; costo: {costo}; {request.form.get('detalle','')}",tecnico)
+ if request.form.get('volver_equipo')=='1':
+  return redirect(url_for('equipo',id=f['equipo'],updated=1,_anchor='fallas-equipo'),code=303)
  return redirect(url_for('index',view='reparaciones',updated=1),code=303)
 @app.post('/archivar/<id>')
 def archivar(id):
