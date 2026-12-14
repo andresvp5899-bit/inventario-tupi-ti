@@ -12,7 +12,7 @@ from xml.sax.saxutils import escape
 load_dotenv()
 app=Flask(__name__); app.secret_key=os.getenv('SECRET_KEY') or secrets.token_hex(32)
 app.config.update(SESSION_COOKIE_HTTPONLY=True,SESSION_COOKIE_SAMESITE='Lax',SESSION_COOKIE_SECURE=bool(os.getenv('RENDER')))
-SCHEMA={'EQUIPOS':'id cedula funcionario empresa departamento ubicacion tipo marca estado prioridad tecnico observaciones fecha archivado item modelo antiguedad serie','FALLAS':'id equipo problema estado tecnico repuesto costo fecha actualizado','HISTORIAL':'fecha equipo tecnico accion detalle','DEPARTAMENTOS':'empresa departamento','TECNICOS':'nombre'}
+SCHEMA={'EQUIPOS':'id cedula funcionario empresa departamento ubicacion tipo marca estado prioridad tecnico observaciones fecha archivado antiguedad item modelo serie','FALLAS':'id equipo problema estado tecnico repuesto costo fecha actualizado','HISTORIAL':'fecha equipo tecnico accion detalle','DEPARTAMENTOS':'empresa departamento','TECNICOS':'nombre'}
 PROBLEMAS=['Teclado dañado','Falta de teclado','Bisagra dañada','Pantalla dañada','Batería defectuosa','Carcasa dañada','Touchpad dañado','Cargador dañado','Mouse dañado','Monitor dañado','Fuente dañada','Disco defectuoso','RAM insuficiente','Placa madre dañada','Sobrecalentamiento','Bajo rendimiento','Equipo obsoleto','Otros']
 ESTADOS=['Pendiente','En proceso','Esperando repuesto','Reparado','Requiere reemplazo']
 lock=threading.RLock(); book=None; cache={}
