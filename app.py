@@ -28,22 +28,50 @@ def sheet(name):
     if n=='DEPARTAMENTOS': w.append_rows([[e,'Administración'] for e in ['TUPI RUVICHA','GLOBO','BELLAVISTA']],value_input_option='RAW')
  w=book.worksheet(name)
  return w
+def layout(n,w,values):
+ # Preserve existing column positions; add missing fields only at the end.
+ import unicodedata
+ def normalize(v):
+  return ''.join(c for c in unicodedata.normalize('NFKD',str(v).strip().casefold()) if not unicodedata.combining(c))
+ expected=SCHEMA[n].split()
+ actual=list(values[0]) if values else []
+ width=max([len(actual)]+[len(r) for r in values[1:]])
+ actual += ['']*(width-len(actual))
+ keys=[normalize(v) for v in actual]
+ nonempty=[k for k in keys if k]
+ if len(nonempty)!=len(set(nonempty)):
+  raise RuntimeError('Encabezados duplicados en '+n+'; revisar sin mover datos')
+ missing=[k for k in expected if k not in keys]
+ if missing:
+  start=len(actual)+1
+  end=len(actual)+len(missing)
+  if w.col_count<end: w.add_cols(end-w.col_count)
+  w.update(range_name=gspread.utils.rowcol_to_a1(1,start)+':'+gspread.utils.rowcol_to_a1(1,end),values=[missing],value_input_option='RAW')
+  keys.extend(missing)
+ return keys
+
 def rows(n):
  with lock:
   if n not in cache or time.monotonic()-cache[n][0]>20:
-   w=sheet(n); values=w.get_all_values(); headers=SCHEMA[n].split()
-   actual=values[0] if values else []
-   if actual!=headers:
-    if actual!=headers[:len(actual)]: raise RuntimeError('Encabezados inesperados en '+n+'; revisar antes de migrar')
-    if w.col_count<len(headers): w.add_cols(len(headers)-w.col_count)
-    w.update(range_name='A1',values=[headers],value_input_option='RAW')
-   cache[n]=(time.monotonic(),[dict(zip(headers,(r+['']*len(headers))[:len(headers)]),_row=i) for i,r in enumerate(values[1:],2) if any(r)])
+   w=sheet(n); values=w.get_all_values(); keys=layout(n,w,values)
+   records=[]
+   for i,r in enumerate(values[1:],2):
+    if not any(r): continue
+    d={k:'' for k in SCHEMA[n].split()}
+    d.update({k:r[j] for j,k in enumerate(keys) if k in d and j<len(r)})
+    d['_row']=i; records.append(d)
+   cache[n]=(time.monotonic(),records)
   return cache[n][1]
+
 def write(n,d,row=None):
- vals=[str(d.get(k,'')) for k in SCHEMA[n].split()]; w=sheet(n)
- if row: w.update(range_name=f'A{row}',values=[vals],value_input_option='RAW')
- else: w.append_row(vals,value_input_option='RAW')
- cache.pop(n,None)
+ with lock:
+  w=sheet(n); keys=layout(n,w,w.get_all_values())
+  if row:
+   updates=[{'range':gspread.utils.rowcol_to_a1(row,j+1),'values':[[str(d[k])]]} for j,k in enumerate(keys) if k in SCHEMA[n].split() and k in d]
+   if updates: w.batch_update(updates,value_input_option='RAW')
+  else:
+   w.append_row([str(d.get(k,'')) if k in SCHEMA[n].split() else '' for k in keys],value_input_option='RAW',table_range='A1')
+  cache.pop(n,None)
 def log(e,a,d,t): write('HISTORIAL',dict(fecha=now(),equipo=e,accion=a,detalle=d,tecnico=t))
 def get(n,id):
  for r in rows(n):
@@ -93,7 +121,7 @@ def equipo(id=None):
   with lock:
    for n in ('EQUIPOS','FALLAS','DEPARTAMENTOS','TECNICOS'): cache.pop(n,None)
    existing=rows('EQUIPOS'); e=get('EQUIPOS',id) if id else {}; fs=[f for f in rows('FALLAS') if f['equipo']==id]; deps=rows('DEPARTAMENTOS')
-   d={k:request.form.get(k,'').strip() for k in SCHEMA['EQUIPOS'].split()}; d.update(id=id or 'EQ-'+uuid.uuid4().hex[:10].upper(),fecha=e.get('fecha',now()),archivado=e.get('archivado','0'))
+   d={k:request.form.get(k,e.get(k,'')).strip() for k in SCHEMA['EQUIPOS'].split()}; d.update(id=id or 'EQ-'+uuid.uuid4().hex[:10].upper(),fecha=e.get('fecha',now()),archivado=e.get('archivado','0'))
    if not all(d[k] for k in ('funcionario','tecnico','tipo','empresa','departamento')):abort(400)
    for k,opts in opciones().items():
     d[k]=next((x for x in opts if x.casefold()==d[k].casefold()),d[k])
