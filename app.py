@@ -144,7 +144,7 @@ def equipo(id=None):
     if not any(f['problema']==p and f['estado']!='Reparado' for f in fs):
      write('FALLAS',dict(id=uuid.uuid4().hex,equipo=d['id'],problema=p,estado='Pendiente',tecnico=d['tecnico'],fecha=now(),actualizado=now()));log(d['id'],'Nueva falla',p,d['tecnico'])
   flash(('Equipo actualizado correctamente' if id else 'Equipo registrado correctamente')+' · Ítem '+d['item']+' · '+d['funcionario'],'success')
-  return redirect(url_for('equipo',id=d['id']))
+  return redirect(url_for('equipo',id=d['id']) if id else url_for('equipo'), code=303)
  return render_template('equipo.html',opciones=opciones(),e=e,fs=fs,deps=deps,problemas=PROBLEMAS,estados=ESTADOS,hist=[h for h in rows('HISTORIAL')[::-1] if h['equipo']==id],tech=rows('TECNICOS'))
 @app.post('/falla/<id>')
 def falla(id):
