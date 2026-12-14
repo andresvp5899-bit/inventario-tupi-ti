@@ -2,7 +2,7 @@ import os,json,uuid,io,time,threading,secrets
 from datetime import datetime
 from zoneinfo import ZoneInfo
 from functools import wraps
-from flask import Flask,render_template,request,redirect,url_for,session,abort,send_file
+from flask import Flask,render_template,request,redirect,url_for,session,abort,send_file,flash
 from dotenv import load_dotenv
 import gspread
 from openpyxl import Workbook
@@ -12,7 +12,7 @@ from xml.sax.saxutils import escape
 load_dotenv()
 app=Flask(__name__); app.secret_key=os.getenv('SECRET_KEY') or secrets.token_hex(32)
 app.config.update(SESSION_COOKIE_HTTPONLY=True,SESSION_COOKIE_SAMESITE='Lax',SESSION_COOKIE_SECURE=bool(os.getenv('RENDER')))
-SCHEMA={'EQUIPOS':'id cedula funcionario empresa departamento ubicacion tipo marca estado prioridad tecnico observaciones fecha archivado','FALLAS':'id equipo problema estado tecnico repuesto costo fecha actualizado','HISTORIAL':'fecha equipo tecnico accion detalle','DEPARTAMENTOS':'empresa departamento','TECNICOS':'nombre'}
+SCHEMA={'EQUIPOS':'id cedula funcionario empresa departamento ubicacion tipo marca estado prioridad tecnico observaciones fecha archivado item modelo antiguedad serie','FALLAS':'id equipo problema estado tecnico repuesto costo fecha actualizado','HISTORIAL':'fecha equipo tecnico accion detalle','DEPARTAMENTOS':'empresa departamento','TECNICOS':'nombre'}
 PROBLEMAS=['Teclado dañado','Falta de teclado','Bisagra dañada','Pantalla dañada','Batería defectuosa','Carcasa dañada','Touchpad dañado','Cargador dañado','Mouse dañado','Monitor dañado','Fuente dañada','Disco defectuoso','RAM insuficiente','Placa madre dañada','Sobrecalentamiento','Bajo rendimiento','Equipo obsoleto','Otros']
 ESTADOS=['Pendiente','En proceso','Esperando repuesto','Reparado','Requiere reemplazo']
 lock=threading.RLock(); book=None; cache={}
@@ -26,11 +26,18 @@ def sheet(name):
    if n not in existing:
     w=book.add_worksheet(title=n,rows=1000,cols=20); w.append_row(h.split(),value_input_option='RAW')
     if n=='DEPARTAMENTOS': w.append_rows([[e,'Administración'] for e in ['TUPI RUVICHA','GLOBO','BELLAVISTA']],value_input_option='RAW')
- return book.worksheet(name)
+ w=book.worksheet(name)
+ return w
 def rows(n):
  with lock:
   if n not in cache or time.monotonic()-cache[n][0]>20:
-   values=sheet(n).get_all_values(); headers=SCHEMA[n].split(); cache[n]=(time.monotonic(),[dict(zip(headers,(r+['']*len(headers))[:len(headers)]),_row=i) for i,r in enumerate(values[1:],2) if any(r)])
+   w=sheet(n); values=w.get_all_values(); headers=SCHEMA[n].split()
+   actual=values[0] if values else []
+   if actual!=headers:
+    if actual!=headers[:len(actual)]: raise RuntimeError('Encabezados inesperados en '+n+'; revisar antes de migrar')
+    if w.col_count<len(headers): w.add_cols(len(headers)-w.col_count)
+    w.update(range_name='A1',values=[headers],value_input_option='RAW')
+   cache[n]=(time.monotonic(),[dict(zip(headers,(r+['']*len(headers))[:len(headers)]),_row=i) for i,r in enumerate(values[1:],2) if any(r)])
   return cache[n][1]
 def write(n,d,row=None):
  vals=[str(d.get(k,'')) for k in SCHEMA[n].split()]; w=sheet(n)
@@ -77,23 +84,38 @@ def index(view='dashboard'):
  es=data(); fs=[f for e in es for f in e['activas']]; allf=[f for e in es for f in e['fallas']]; counts={p:sum(f['problema']==p for f in fs) for p in PROBLEMAS}; deps=rows('DEPARTAMENTOS'); hist=rows('HISTORIAL') if view in ['historial','productividad'] else []; tech=rows('TECNICOS');
  if view=='danados':es=[e for e in es if e['activas']]
  if view=='reemplazos':es=[e for e in es if e['situacion']=='Requiere reemplazo']
- return render_template('index.html',opciones=opciones(),view=view,es=es,fs=fs,counts=counts,deps=deps,tech=tech,hist=hist[::-1],allf=allf,problemas=PROBLEMAS,estados=ESTADOS,stats=[len(es),sum(e['tipo']=='Notebook' for e in es),sum(e['tipo']=='PC' for e in es),sum(bool(e['activas']) for e in es),sum(not e['activas'] and bool(e['fallas']) for e in es),sum(e['situacion']=='Requiere reemplazo' for e in es)])
+ return render_template('index.html',opciones=opciones(),view=view,es=es,fs=fs,counts=counts,deps=deps,tech=tech,hist=hist[::-1],allf=allf,problemas=PROBLEMAS,estados=ESTADOS,stats=[len(es),sum(e['tipo']=='Notebook' for e in es),sum(e['tipo'].casefold() in ('pc','computadora de mesa','computadora de escritorio') for e in es),sum(bool(e['activas']) for e in es),sum(not e['activas'] and bool(e['fallas']) for e in es),sum(e['situacion']=='Requiere reemplazo' for e in es)])
 @app.route('/equipo',methods=['GET','POST'])
 @app.route('/equipo/<id>',methods=['GET','POST'])
 def equipo(id=None):
  e=get('EQUIPOS',id) if id else {}; fs=[f for f in rows('FALLAS') if f['equipo']==id]; deps=rows('DEPARTAMENTOS')
  if request.method=='POST':
   with lock:
+   for n in ('EQUIPOS','FALLAS','DEPARTAMENTOS','TECNICOS'): cache.pop(n,None)
+   existing=rows('EQUIPOS'); e=get('EQUIPOS',id) if id else {}; fs=[f for f in rows('FALLAS') if f['equipo']==id]; deps=rows('DEPARTAMENTOS')
    d={k:request.form.get(k,'').strip() for k in SCHEMA['EQUIPOS'].split()}; d.update(id=id or 'EQ-'+uuid.uuid4().hex[:10].upper(),fecha=e.get('fecha',now()),archivado=e.get('archivado','0'))
    if not all(d[k] for k in ('funcionario','tecnico','tipo','empresa','departamento')):abort(400)
    for k,opts in opciones().items():
     d[k]=next((x for x in opts if x.casefold()==d[k].casefold()),d[k])
+   norm=lambda x: ''.join(c for c in str(x).casefold() if c.isalnum())
+   def duplicate(x):
+    if x['id']==id:return False
+    if d['serie'] and x.get('serie') and norm(d['serie'])==norm(x['serie']):return True
+    same_person=(norm(d['cedula'])==norm(x['cedula']) if d['cedula'] and x['cedula'] else norm(d['funcionario'])==norm(x['funcionario']))
+    if not same_person or x['archivado']=='1':return False
+    return not (d['serie'] and x.get('serie') and norm(d['serie'])!=norm(x['serie']))
+   conflict=next((x for x in existing if duplicate(x)),None)
+   if conflict:
+    flash('No se guardó: existe un equipo para este funcionario o número de serie. Revisá el registro '+conflict['id']+'.','error')
+    return render_template('equipo.html',opciones=opciones(),e=d if id else {},draft=d,fs=fs,deps=deps,problemas=PROBLEMAS,estados=ESTADOS),409
+   d['item']=e.get('item') or str(max([int(x['item']) for x in existing if x.get('item','').isdigit()]+[0])+1)
    if not any(x['empresa']==d['empresa'] and x['departamento']==d['departamento'] for x in deps):write('DEPARTAMENTOS',dict(empresa=d['empresa'],departamento=d['departamento']))
    if not any(x['nombre']==d['tecnico'] for x in rows('TECNICOS')):write('TECNICOS',dict(nombre=d['tecnico']))
    write('EQUIPOS',d,e.get('_row')); log(d['id'],'Edición' if id else 'Registro',json.dumps({k:[e.get(k,''),v] for k,v in d.items() if e.get(k,'')!=v},ensure_ascii=False),d['tecnico'])
    for p in set(request.form.getlist('problemas')) & set(PROBLEMAS):
     if not any(f['problema']==p and f['estado']!='Reparado' for f in fs):
      write('FALLAS',dict(id=uuid.uuid4().hex,equipo=d['id'],problema=p,estado='Pendiente',tecnico=d['tecnico'],fecha=now(),actualizado=now()));log(d['id'],'Nueva falla',p,d['tecnico'])
+  flash(('Equipo actualizado correctamente' if id else 'Equipo registrado correctamente')+' · Ítem '+d['item']+' · '+d['funcionario'],'success')
   return redirect(url_for('equipo',id=d['id']))
  return render_template('equipo.html',opciones=opciones(),e=e,fs=fs,deps=deps,problemas=PROBLEMAS,estados=ESTADOS,hist=[h for h in rows('HISTORIAL')[::-1] if h['equipo']==id],tech=rows('TECNICOS'))
 @app.post('/falla/<id>')
@@ -102,6 +124,7 @@ def falla(id):
   f=get('FALLAS',id); estado=request.form['estado']; tecnico=request.form['tecnico'].strip(); costo=request.form.get('costo','0') or '0'
   if estado not in ESTADOS or not tecnico or not costo.isdigit():abort(400)
   old=f.copy(); f.update(estado=estado,tecnico=tecnico,repuesto=request.form.get('repuesto',''),costo=costo,actualizado=now());write('FALLAS',f,f['_row']);log(f['equipo'],'Actualización de falla',f"{f['problema']}: {old['estado']} → {estado}; repuesto: {f['repuesto']}; costo: {costo}; {request.form.get('detalle','')}",tecnico)
+ flash('Reparación guardada correctamente.','success')
  return redirect(url_for('equipo',id=f['equipo']))
 @app.post('/archivar/<id>')
 def archivar(id):
@@ -117,8 +140,8 @@ def catalogo():
  return redirect('/vista/configuracion')
 @app.get('/export/<fmt>')
 def export(fmt):
- es=data(); out=io.BytesIO(); headers=['Código','Funcionario','Empresa','Departamento','Tipo','Marca','Situación','Fallas pendientes','Observaciones']
- records=[[e['id'],e['funcionario'],e['empresa'],e['departamento'],e['tipo'],e['marca'],e['situacion'],', '.join(f['problema'] for f in e['activas']),e['observaciones']] for e in es]
+ es=data(); out=io.BytesIO(); headers=['Ítem','Modelo','Antigüedad','Serie','Código','Funcionario','Empresa','Departamento','Tipo','Marca','Situación','Fallas pendientes','Observaciones']
+ records=[[e['item'],e['modelo'],e['antiguedad'],e['serie'],e['id'],e['funcionario'],e['empresa'],e['departamento'],e['tipo'],e['marca'],e['situacion'],', '.join(f['problema'] for f in e['activas']),e['observaciones']] for e in es]
  if fmt=='xlsx':
   w=Workbook();s=w.active;s.title='Inventario';s.append(headers)
   for r in records:
